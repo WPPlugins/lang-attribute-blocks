@@ -1,14 +1,14 @@
 <?php
 /**
- * Plugin Name:          Language Attribute for Container Blocks
+ * Plugin Name:          Language Attribute for Container Blocks and Pages/Posts
  * Plugin URI:
- * Description:          Add “lang” and “dir” attributes on Group, Columns, and Cover WordPress Blocks
- * Version:              2.2
+ * Description:          Add `lang` and `dir` attributes to Group, Columns, Cover, and other specific WordPress Blocks, or to the whole page/post.
+ * Version:              3.0
  * Author:               Naked Cat Plugins (by Webdados)
  * Author URI:           https://nakedcatplugins.com
  * Text Domain:          lang-attribute-blocks
  * Requires at least:    5.9
- * Tested up to:         6.9
+ * Tested up to:         7.0
  * Requires PHP:         7.2
  * License:              GPLv3
  **/

@@ -1,6 +1,6 @@
 <?php
 /**
- * Main plugin class for Language Attribute for Container Blocks
+ * Main plugin class for Language Attribute for Container Blocks and Pages/Posts
  *
  * This file contains the core functionality for adding language and direction
  * attributes to WordPress container blocks.
@@ -135,6 +135,10 @@ final class Lang_Attribute_Blocks {
 		foreach ( $this->blocks as $block_name ) {
 			add_filter( 'render_block_' . $block_name, array( $this, 'process_blocks' ), 10, 2 );
 		}
+		// Register post meta for page-level language settings
+		add_action( 'init', array( $this, 'register_page_lang_meta' ) );
+		// Apply page-level language attribute to the <html> element
+		add_filter( 'language_attributes', array( $this, 'apply_page_lang_attribute' ) );
 		// Enqueues JavaScript and CSS assets for the WordPress block editor
 		add_action( 'enqueue_block_editor_assets', array( $this, 'enqueue_block_editor_assets' ) );
 		// Enqueues CSS assets for the frontend
@@ -143,6 +147,93 @@ final class Lang_Attribute_Blocks {
 		add_action( 'admin_init', array( $this, 'add_writing_settings' ) );
 		// Add settings link to the plugin action links
 		add_filter( 'plugin_action_links_' . plugin_basename( NAKEDCATPLUGINS_LANG_ATTRIBUTE_BLOCKS_FILE ), array( $this, 'add_plugin_action_links' ) );
+		// Add classic editor metabox for page-level language settings
+		add_action( 'add_meta_boxes', array( $this, 'add_classic_editor_metabox' ) );
+		add_action( 'save_post', array( $this, 'save_classic_editor_metabox' ), 10, 2 );
+	}
+
+	/**
+	 * Register post meta fields for page-level language settings.
+	 *
+	 * Registers '_nakedcatplugins_page_lang' and '_nakedcatplugins_page_dir' meta
+	 * for all public post types, exposed via the REST API so the block editor
+	 * can read and write them.
+	 *
+	 * @since 3.0
+	 * @hook init
+	 * @return void
+	 */
+	public function register_page_lang_meta() {
+		$args_lang = array(
+			'show_in_rest'  => true,
+			'single'        => true,
+			'type'          => 'string',
+			'default'       => '',
+			'auth_callback' => function () {
+				return current_user_can( 'edit_posts' );
+			},
+		);
+		$args_dir  = array(
+			'show_in_rest'  => true,
+			'single'        => true,
+			'type'          => 'string',
+			'default'       => 'ltr',
+			'auth_callback' => function () {
+				return current_user_can( 'edit_posts' );
+			},
+		);
+		// Register for all public post types
+		foreach ( get_post_types( array( 'public' => true ) ) as $post_type ) {
+			register_post_meta( $post_type, '_nakedcatplugins_page_lang', $args_lang );
+			register_post_meta( $post_type, '_nakedcatplugins_page_dir', $args_dir );
+		}
+	}
+
+	/**
+	 * Override the HTML lang (and optionally dir) attribute for singular pages/posts.
+	 *
+	 * When a page or post has the '_nakedcatplugins_page_lang' meta set, this method
+	 * replaces the lang attribute on the <html> element with the stored value.
+	 * When '_nakedcatplugins_page_dir' is set to 'rtl', the dir attribute is also applied.
+	 *
+	 * @since 3.0
+	 * @hook language_attributes
+	 * @param string $output The existing language attributes string, e.g. 'lang="en-US"'.
+	 * @return string Modified language attributes string.
+	 */
+	public function apply_page_lang_attribute( $output ) {
+		if ( ! is_singular() ) {
+			return $output;
+		}
+		$post_id   = get_queried_object_id();
+		$page_lang = trim( get_post_meta( $post_id, '_nakedcatplugins_page_lang', true ) );
+		$page_dir  = trim( get_post_meta( $post_id, '_nakedcatplugins_page_dir', true ) );
+
+		if ( ! empty( $page_lang ) ) {
+			$safe_lang = esc_attr( $page_lang );
+			if ( strpos( $output, 'lang=' ) !== false ) {
+				$output = preg_replace( '/lang="[^"]*"/', 'lang="' . $safe_lang . '"', $output );
+			} else {
+				$output .= ' lang="' . $safe_lang . '"';
+			}
+			// Add our class name
+			if ( strpos( $output, 'class=' ) !== false ) {
+				$output = preg_replace( '/class="([^"]*)"/', 'class="$1 naked-cat-plugins-post-has-lang-attr"', $output );
+			} else {
+				$output .= ' class="naked-cat-plugins-post-has-lang-attr"';
+			}
+		}
+
+		if ( ! empty( $page_dir ) && 'rtl' === $page_dir ) {
+			$safe_dir = esc_attr( $page_dir );
+			if ( strpos( $output, 'dir=' ) !== false ) {
+				$output = preg_replace( '/dir="[^"]*"/', 'dir="' . $safe_dir . '"', $output );
+			} else {
+				$output .= ' dir="' . $safe_dir . '"';
+			}
+		}
+
+		return $output;
 	}
 
 	/**
@@ -195,8 +286,8 @@ final class Lang_Attribute_Blocks {
 	 */
 	public function process_blocks( $block_content, $block ) {
 		if ( isset( $block['attrs']['lang'] ) && ! empty( $block['attrs']['lang'] ) ) {
-			$lang          = esc_attr( $block['attrs']['lang'] );
-			$dir           = isset( $block['attrs']['dir'] ) ? esc_attr( $block['attrs']['dir'] ) : 'ltr';
+			$lang          = trim( esc_attr( $block['attrs']['lang'] ) );
+			$dir           = trim( isset( $block['attrs']['dir'] ) ? esc_attr( $block['attrs']['dir'] ) : 'ltr' );
 			$tag_processor = new \WP_HTML_Tag_Processor( $block_content );
 			// Depending on the block type, we will set the tag to be processed
 			switch ( $block['blockName'] ) {
@@ -250,7 +341,7 @@ final class Lang_Attribute_Blocks {
 		wp_enqueue_script(
 			'nakedcatplugins-lang-attribute-blocks-script',
 			plugins_url( 'build/index.js', NAKEDCATPLUGINS_LANG_ATTRIBUTE_BLOCKS_FILE ),
-			array( 'wp-blocks', 'wp-dom', 'wp-dom-ready', 'wp-edit-post', 'wp-element', 'wp-i18n', 'wp-block-editor' ),
+			array( 'wp-blocks', 'wp-dom', 'wp-dom-ready', 'wp-edit-post', 'wp-editor', 'wp-element', 'wp-i18n', 'wp-block-editor', 'wp-plugins', 'wp-data', 'wp-core-data' ),
 			filemtime( plugin_dir_path( NAKEDCATPLUGINS_LANG_ATTRIBUTE_BLOCKS_FILE ) . 'build/index.js' ),
 			true
 		);
@@ -360,7 +451,7 @@ final class Lang_Attribute_Blocks {
 		// Add settings section
 		add_settings_section(
 			'nakedcatplugins_lang_attr_section',
-			__( 'Language Attribute for Container Blocks', 'lang-attribute-blocks' ),
+			__( 'Language Attribute for Container Blocks and Pages/Posts', 'lang-attribute-blocks' ),
 			array( $this, 'settings_section_callback' ),
 			'writing'
 		);
@@ -382,7 +473,7 @@ final class Lang_Attribute_Blocks {
 	 * @return void
 	 */
 	public function settings_section_callback() {
-		echo '<p>' . esc_html__( 'Configure Language Attribute for Container Blocks plugin settings.', 'lang-attribute-blocks' ) . '</p>';
+		echo '<p>' . esc_html__( 'Configure Language Attribute for Container Blocks and Pages/Posts plugin settings.', 'lang-attribute-blocks' ) . '</p>';
 	}
 	/**
 	 * Highlight blocks field callback.
@@ -404,10 +495,147 @@ final class Lang_Attribute_Blocks {
 	}
 
 	/**
+	 * Register the page language metabox for the classic editor.
+	 *
+	 * Added to all public post types so editors can set the page-level
+	 * lang and dir meta without the block editor.
+	 *
+	 * @since 3.0
+	 * @hook add_meta_boxes
+	 * @return void
+	 */
+	public function add_classic_editor_metabox() {
+		// Only register the metabox in the classic editor; the block editor
+		// provides its own Document Settings panel for the same fields.
+		$screen = get_current_screen();
+		if ( $screen && $screen->is_block_editor() ) {
+			return;
+		}
+
+		foreach ( get_post_types( array( 'public' => true ), 'names' ) as $post_type ) {
+			add_meta_box(
+				'nakedcatplugins_page_language',
+				__( 'Page Language', 'lang-attribute-blocks' ),
+				array( $this, 'render_classic_editor_metabox' ),
+				$post_type,
+				'side',
+				'default'
+			);
+		}
+	}
+
+	/**
+	 * Render the classic editor metabox HTML.
+	 *
+	 * @since 3.0
+	 * @param \WP_Post $post The current post object.
+	 * @return void
+	 */
+	public function render_classic_editor_metabox( \WP_Post $post ) {
+		$lang = trim( get_post_meta( $post->ID, '_nakedcatplugins_page_lang', true ) );
+		$dir  = trim( get_post_meta( $post->ID, '_nakedcatplugins_page_dir', true ) );
+		if ( empty( $dir ) ) {
+			$dir = 'ltr';
+		}
+
+		wp_nonce_field( 'nakedcatplugins_page_language_metabox', 'nakedcatplugins_page_language_nonce' );
+		$placeholder = sprintf(
+			/* translators: %s: The website's default language code */
+			__( '%s (default website language)', 'lang-attribute-blocks' ),
+			get_bloginfo( 'language' )
+		);
+		?>
+		<p>
+			<label for="nakedcatplugins_page_lang">
+				<?php esc_html_e( 'Language Code', 'lang-attribute-blocks' ); ?>
+			</label>
+			<input type="text" id="nakedcatplugins_page_lang" name="nakedcatplugins_page_lang" value="<?php echo esc_attr( $lang ); ?>" placeholder="<?php echo esc_attr( $placeholder ); ?>" class="widefat"/>
+			<span class="description">
+				<?php esc_html_e( "Valid language code for this page/post, like “fr” or “pt-PT”, if different from the website's main language (shown as a placeholder) - This overrides the HTML language attribute", 'lang-attribute-blocks' ); ?>
+			</span>
+		</p>
+		<p>
+			<label for="nakedcatplugins_page_dir">
+				<?php esc_html_e( 'Text Direction', 'lang-attribute-blocks' ); ?>
+			</label>
+			<select id="nakedcatplugins_page_dir" name="nakedcatplugins_page_dir" class="widefat">
+				<option value="ltr" <?php selected( $dir, 'ltr' ); ?>>
+					<?php esc_html_e( 'Left to right', 'lang-attribute-blocks' ); ?>
+				</option>
+				<option value="rtl" <?php selected( $dir, 'rtl' ); ?>>
+					<?php esc_html_e( 'Right to left', 'lang-attribute-blocks' ); ?>
+				</option>
+			</select>
+		</p>
+		<?php
+	}
+
+	/**
+	 * Save the classic editor metabox values.
+	 *
+	 * Validates the nonce to confirm the metabox was present in the form
+	 * (guards against quick edit, bulk actions, REST and programmatic saves
+	 * that would otherwise wipe the meta), checks capabilities, then saves
+	 * or deletes the page language meta fields.
+	 *
+	 * @since 3.0
+	 * @hook save_post
+	 * @param int      $post_id The post ID being saved.
+	 * @param \WP_Post $post    The post object being saved.
+	 * @return void
+	 */
+	public function save_classic_editor_metabox( int $post_id, \WP_Post $post ) {
+		// If our metabox was not present in the request, bail out to avoid
+		// accidentally wiping the meta (e.g. quick edit, REST, wp_update_post()).
+		if ( ! isset( $_POST['nakedcatplugins_page_language_nonce'] ) ) {
+			return;
+		}
+
+		// WordPress has already verified the post nonce, but we verify our own
+		// as extra confirmation that our metabox submitted these values.
+		if ( ! wp_verify_nonce( sanitize_key( $_POST['nakedcatplugins_page_language_nonce'] ), 'nakedcatplugins_page_language_metabox' ) ) {
+			return;
+		}
+
+		// Bail on autosave and revisions.
+		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
+			return;
+		}
+		if ( wp_is_post_revision( $post_id ) ) {
+			return;
+		}
+
+		// Check the user has permission to edit this specific post.
+		$post_type_object = get_post_type_object( $post->post_type );
+		if ( ! current_user_can( $post_type_object->cap->edit_post, $post_id ) ) {
+			return;
+		}
+
+		// Save lang — trim and sanitize; delete if empty so the DB stays clean.
+		if ( isset( $_POST['nakedcatplugins_page_lang'] ) ) {
+			$lang = trim( sanitize_text_field( wp_unslash( $_POST['nakedcatplugins_page_lang'] ) ) );
+			if ( ! empty( $lang ) ) {
+				update_post_meta( $post_id, '_nakedcatplugins_page_lang', $lang );
+			} else {
+				delete_post_meta( $post_id, '_nakedcatplugins_page_lang' );
+				delete_post_meta( $post_id, '_nakedcatplugins_page_dir' );
+				return; // If lang is empty, we also delete dir and skip saving it since it doesn't make sense to have a dir without a lang.
+			}
+		}
+
+		// Save dir — whitelist to known values only.
+		if ( isset( $_POST['nakedcatplugins_page_dir'] ) ) {
+			$dir = sanitize_text_field( wp_unslash( $_POST['nakedcatplugins_page_dir'] ) );
+			$dir = in_array( $dir, array( 'ltr', 'rtl' ), true ) ? $dir : 'ltr';
+			update_post_meta( $post_id, '_nakedcatplugins_page_dir', $dir );
+		}
+	}
+
+	/**
 	 * Add settings link to the plugin action links.
 	 *
 	 * This function adds a "Settings" link to the plugin's row on the Plugins page
-	 * that points to the Language Attribute for Container Blocks settings section
+	 * that points to the Language Attribute for Container Blocks and Pages/Posts settings section
 	 * on the Settings > Writing page.
 	 *
 	 * @since 1.2
