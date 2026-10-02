@@ -1,10 +1,10 @@
 === Language Attribute for Container Blocks and Pages/Posts ===
 Contributors: nakedcatplugins, webdados
 Tags: language, accessibility, block editor, Gutenberg, classic editor
-Requires at least: 5.9
-Tested up to: 7.0
+Requires at least: 6.6
+Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 3.1
+Stable tag: 3.2
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -55,14 +55,17 @@ Banner photo by [Hannah Wright](https://unsplash.com/@hannahwrightdesigner?utm_c
 
 * Set the language and text direction at the **template level** in the Site Editor: a "Template Language" panel lets you define the default language for all pages and posts using that template, which is automatically applied unless overridden at the individual post or page level
 * Set the language and text direction for an **individual page or post**, both on the blocks and classic editor: a "Page Language" panel in the Document Settings sidebar overrides the HTML `lang` and `dir` attributes for that specific page, taking precedence over any template-level setting
+* See the language set on each page or post in a **Language column** on the Pages and Posts lists, and change it with **Quick Edit**, or for many items at once with **Bulk Edit**
 * Add `lang` and `dir` attributes to Group, Columns, Cover, and other specific WordPress Blocks, mentioned above
 * Show visual outline around blocks that have a language attribute set - For easy identification of blocks you have already set to a different language during your editing process, only for Administrators and Editors, and if enabled in Settings - Writing
 
 == Screenshots ==
 
 1. Using the block editor to add a language attribute to a Group block
-2. The `lang` and `dir attributes rendered on the frontend
+2. The `lang` and `dir` attributes rendered on the frontend
 3. Using the highlighting option during the editing process
+4. The Language column on the Pages list, and setting a page’s language with Quick Edit
+5. Setting the language of several pages at once with Bulk Edit
 
 == Installation ==
 
@@ -95,13 +98,28 @@ Here’s a [Gist example](https://gist.github.com/webdados/7179f5be4e224ba84867c
 
 = How can I contribute to this plugin? =
 
-[On GitHub](https://github.com/webdados/lang-attribute-blocks)
+[On GitHub](https://github.com/Naked-Cat-Plugins/lang-attribute-blocks)
 
 = How can I report security bugs? =
 
 You can report security bugs through the Patchstack Vulnerability Disclosure Program. The Patchstack team helps validate, triage, and handle any security vulnerabilities. [Report a security vulnerability.]( https://patchstack.com/database/vdp/ce04f590-44d9-45f3-9411-9028e87d4725 )
 
 == Changelog ==
+
+= TBA =
+* [NEW] See each page’s and post’s language in a new Language column, and set or remove it from Quick Edit or for many items at once with Bulk Edit
+* [NEW] Language codes are checked as you type: WordPress-style codes like pt_PT become pt-PT, and codes that are not valid show an error
+* [TWEAK] Requires WordPress 6.6 or newer, as the page and template language panel does not work on older versions
+* [FIX] On themes that add their own classes to the page’s main HTML element, such as Flatsome, pages with their own language lost those classes, which could break the theme’s layout
+* [FIX] The block language was applied to an inner element, or not at all, on Navigation blocks and on Cover and Content blocks set to an HTML element other than the default, instead of the whole block
+* [FIX] On right-to-left websites, pages and templates set to a left-to-right language kept the right-to-left text direction
+* [FIX] The language settings in the block editor were always shown in English, even when a translation was available
+* [FIX] The language field placeholder showed the editor’s own profile language instead of the website’s language when the two were different
+* [DEV] No more WordPress notice in the block widgets editor and Customizer when debugging is on
+* [DEV] Tested up to WordPress 7.1
+
+= 3.2 - 2026-08-02 =
+* [FIX] Fatal error on WordPress 5.9-6.1 since the plugin relies on `WP_HTML_Tag_Processor`, only available from WordPress 6.2, bumped the declared minimum version to match
 
 = 3.1 - 2026-06-04 =
 * [NEW] Add a template language option in the Site Editor templates, used as the default page/post language when no page/post language is set
