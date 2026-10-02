@@ -34,6 +34,22 @@ final class Lang_Attribute_Blocks {
 	protected static $instance = null;
 
 	/**
+	 * The Language column key on the posts list tables.
+	 *
+	 * @since 3.3
+	 * @var string
+	 */
+	const LIST_TABLE_COLUMN = 'nakedcatplugins_lang';
+
+	/**
+	 * The website's language tag, once worked out.
+	 *
+	 * @since 3.3
+	 * @var string|null
+	 */
+	private $website_language = null;
+
+	/**
 	 * Defines the WordPress blocks that will support language attributes.
 	 *
 	 * This property stores an array of block type identifiers that the plugin will
@@ -130,7 +146,7 @@ final class Lang_Attribute_Blocks {
 	 */
 	public function init_hooks() {
 		// Register block attributes
-		add_action( 'register_block_type_args', array( $this, 'register_block_attributes' ), 10, 2 );
+		add_filter( 'register_block_type_args', array( $this, 'register_block_attributes' ), 10, 2 );
 		// Applies language attributes to block content in the frontend
 		foreach ( $this->blocks as $block_name ) {
 			add_filter( 'render_block_' . $block_name, array( $this, 'process_blocks' ), 10, 2 );
@@ -154,6 +170,10 @@ final class Lang_Attribute_Blocks {
 		// Add classic editor metabox for page-level language settings
 		add_action( 'add_meta_boxes', array( $this, 'add_classic_editor_metabox' ) );
 		add_action( 'save_post', array( $this, 'save_classic_editor_metabox' ), 10, 2 );
+		// Add a Language column and Quick Edit / Bulk Edit fields to the posts list tables
+		add_action( 'admin_init', array( $this, 'add_list_table_hooks' ) );
+		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_list_table_assets' ) );
+		add_action( 'save_post', array( $this, 'save_quick_and_bulk_edit' ), 10, 2 );
 	}
 
 	/**
@@ -169,20 +189,24 @@ final class Lang_Attribute_Blocks {
 	 */
 	public function register_page_lang_meta() {
 		$args_lang = array(
-			'show_in_rest'  => true,
-			'single'        => true,
-			'type'          => 'string',
-			'default'       => '',
-			'auth_callback' => function () {
+			'show_in_rest'      => true,
+			'single'            => true,
+			'type'              => 'string',
+			'default'           => '',
+			'sanitize_callback' => array( $this, 'sanitize_lang_code' ),
+			'auth_callback'     => function () {
 				return current_user_can( 'edit_posts' );
 			},
 		);
 		$args_dir  = array(
-			'show_in_rest'  => true,
-			'single'        => true,
-			'type'          => 'string',
-			'default'       => 'ltr',
-			'auth_callback' => function () {
+			'show_in_rest'      => true,
+			'single'            => true,
+			'type'              => 'string',
+			'default'           => 'ltr',
+			'sanitize_callback' => function ( $value ) {
+				return 'rtl' === $value ? 'rtl' : 'ltr';
+			},
+			'auth_callback'     => function () {
 				return current_user_can( 'edit_posts' );
 			},
 		);
@@ -206,11 +230,41 @@ final class Lang_Attribute_Blocks {
 	}
 
 	/**
+	 * Get the website's language tag, as output on the frontend <html> element.
+	 *
+	 * WordPress' get_bloginfo( 'language' ) uses the current user's locale in wp-admin, so on a
+	 * pt_PT website edited by a user with en_US set on their profile it returns "en-US".
+	 * This mirrors its logic using the website's locale instead.
+	 *
+	 * @since 3.3
+	 * @return string Language tag, e.g. 'pt-PT'.
+	 */
+	private function get_website_language() {
+		// Switching locale reloads the loaded text domains, so only do it once per request.
+		if ( null !== $this->website_language ) {
+			return $this->website_language;
+		}
+		$locale   = get_locale();
+		$switched = switch_to_locale( $locale );
+		// phpcs:ignore WordPress.WP.I18n.MissingArgDomain -- Core string, see get_bloginfo().
+		$output = __( 'html_lang_attribute' );
+		if ( $switched ) {
+			restore_previous_locale();
+		}
+		if ( 'html_lang_attribute' === $output || preg_match( '/[^a-zA-Z0-9-]/', $output ) ) {
+			$output = str_replace( '_', '-', $locale );
+		}
+		$this->website_language = $output;
+		return $output;
+	}
+
+	/**
 	 * Override the HTML lang (and optionally dir) attribute for singular pages/posts.
 	 *
-	 * When a page or post has the '_nakedcatplugins_page_lang' meta set, this method
-	 * replaces the lang attribute on the <html> element with the stored value.
-	 * When '_nakedcatplugins_page_dir' is set to 'rtl', the dir attribute is also applied.
+	 * When a page or post has the '_nakedcatplugins_page_lang' meta set, or else its
+	 * template has one, this method replaces the lang attribute on the <html> element
+	 * with that value, and applies the direction set alongside it. On RTL websites,
+	 * core outputs dir="rtl", which is replaced so left-to-right pages are not left as RTL.
 	 *
 	 * @since 3.0
 	 * @hook language_attributes
@@ -221,43 +275,93 @@ final class Lang_Attribute_Blocks {
 		if ( ! is_singular() ) {
 			return $output;
 		}
-		$post_id   = get_queried_object_id();
-		$page_lang = trim( get_post_meta( $post_id, '_nakedcatplugins_page_lang', true ) );
-		$page_dir  = trim( get_post_meta( $post_id, '_nakedcatplugins_page_dir', true ) );
-
-		$template_lang_and_dir = $this->get_template_lang_and_dir( $post_id );
-		if ( empty( $page_lang ) && ! empty( $template_lang_and_dir['lang'] ) ) {
-			$page_lang = $template_lang_and_dir['lang'];
-		}
-		if ( empty( $page_dir ) && ! empty( $template_lang_and_dir['dir'] ) ) {
-			$page_dir = $template_lang_and_dir['dir'];
+		list( 'lang' => $page_lang, 'dir' => $page_dir ) = $this->get_page_lang_and_dir( get_queried_object_id() );
+		if ( empty( $page_lang ) ) {
+			return $output;
 		}
 
-		if ( ! empty( $page_lang ) ) {
-			$safe_lang = esc_attr( $page_lang );
-			if ( strpos( $output, 'lang=' ) !== false ) {
-				$output = preg_replace( '/lang="[^"]*"/', 'lang="' . $safe_lang . '"', $output );
-			} else {
-				$output .= ' lang="' . $safe_lang . '"';
-			}
-			// Add our class name
-			if ( strpos( $output, 'class=' ) !== false ) {
-				$output = preg_replace( '/class="([^"]*)"/', 'class="$1 naked-cat-plugins-post-has-lang-attr"', $output );
-			} else {
-				$output .= ' class="naked-cat-plugins-post-has-lang-attr"';
-			}
+		$lang_attribute = 'lang="' . esc_attr( $page_lang ) . '"';
+		if ( strpos( $output, 'lang=' ) !== false ) {
+			// A callback, so a "$" or "\" in the language code is not read as a back-reference.
+			$output = preg_replace_callback(
+				'/lang="[^"]*"/',
+				function () use ( $lang_attribute ) {
+					return $lang_attribute;
+				},
+				$output
+			);
+		} else {
+			$output .= ' ' . $lang_attribute;
 		}
 
-		if ( ! empty( $page_dir ) && 'rtl' === $page_dir ) {
-			$safe_dir = esc_attr( $page_dir );
-			if ( strpos( $output, 'dir=' ) !== false ) {
-				$output = preg_replace( '/dir="[^"]*"/', 'dir="' . $safe_dir . '"', $output );
-			} else {
-				$output .= ' dir="' . $safe_dir . '"';
-			}
+		// Core only outputs dir on RTL websites, so replace it whatever the page direction is,
+		// and only add it when the page is RTL.
+		if ( strpos( $output, 'dir=' ) !== false ) {
+			$output = preg_replace( '/dir="[^"]*"/', 'dir="' . $page_dir . '"', $output );
+		} elseif ( 'rtl' === $page_dir ) {
+			$output .= ' dir="rtl"';
 		}
 
 		return $output;
+	}
+
+	/**
+	 * Tidy up a language code.
+	 *
+	 * Trims, turns WordPress locale underscores into hyphens, drops the WordPress-only locale
+	 * suffixes (de_DE_formal, pt_PT_ao90...) and applies the conventional casing (pt-PT,
+	 * zh-Hant-TW). Codes that are not valid are kept, only tidied: the editor fields show an
+	 * error for those instead. Mirrors normalize() in assets/js/lang-code.js.
+	 *
+	 * @since 3.3
+	 * @param mixed $value The language code.
+	 * @return string The tidied language code.
+	 */
+	public function sanitize_lang_code( $value ) {
+		$code = is_string( $value ) ? sanitize_text_field( $value ) : '';
+		$code = preg_replace( '/-(?:formal|informal|ao90)$/i', '', str_replace( '_', '-', trim( $code ) ) );
+		if ( '' === $code ) {
+			return '';
+		}
+		$subtags         = explode( '-', $code );
+		$after_singleton = false;
+		foreach ( $subtags as $index => $subtag ) {
+			if ( 0 === $index || $after_singleton || 1 === strlen( $subtag ) ) {
+				$after_singleton   = $after_singleton || 1 === strlen( $subtag );
+				$subtags[ $index ] = strtolower( $subtag );
+			} elseif ( preg_match( '/^[a-z]{4}$/i', $subtag ) ) {
+				$subtags[ $index ] = ucfirst( strtolower( $subtag ) );
+			} elseif ( preg_match( '/^[a-z]{2}$/i', $subtag ) ) {
+				$subtags[ $index ] = strtoupper( $subtag );
+			} else {
+				$subtags[ $index ] = strtolower( $subtag );
+			}
+		}
+		return implode( '-', $subtags );
+	}
+
+	/**
+	 * Get the language and direction that apply to a singular page/post.
+	 *
+	 * The post's own language wins, or else its template's. The direction always comes
+	 * from the same place as the language: the dir meta has a registered 'ltr' default,
+	 * so it can't be used to tell whether the post set one.
+	 *
+	 * @since 3.3
+	 * @param int $post_id The singular post ID.
+	 * @return array{lang:string,dir:string} Language (empty if none applies) and direction ('ltr' or 'rtl').
+	 */
+	private function get_page_lang_and_dir( int $post_id ) {
+		$lang = trim( get_post_meta( $post_id, '_nakedcatplugins_page_lang', true ) );
+		$dir  = trim( get_post_meta( $post_id, '_nakedcatplugins_page_dir', true ) );
+		if ( empty( $lang ) ) {
+			list( 'lang' => $lang, 'dir' => $dir ) = $this->get_template_lang_and_dir( $post_id );
+		}
+		return array(
+			// Tidied on output too, for values saved before codes were tidied on save.
+			'lang' => $this->sanitize_lang_code( $lang ),
+			'dir'  => 'rtl' === $dir ? 'rtl' : 'ltr',
+		);
 	}
 
 	/**
@@ -427,9 +531,9 @@ final class Lang_Attribute_Blocks {
 	 * 'lang' and 'dir' HTML attributes to their markup. It:
 	 *
 	 * 1. Checks if a block has a language attribute specified
-	 * 2. Sanitizes the language code and direction values
+	 * 2. Tidies the language code and limits the direction to 'ltr' or 'rtl'
 	 * 3. Uses WP_HTML_Tag_Processor to safely modify the HTML
-	 * 4. Targets the first div element in the block content
+	 * 4. Targets the block's wrapper, the first element in the block content
 	 * 5. Returns the modified HTML with language attributes applied
 	 *
 	 * @since 1.0
@@ -439,87 +543,135 @@ final class Lang_Attribute_Blocks {
 	 * @return string Modified block content with language attributes applied.
 	 */
 	public function process_blocks( $block_content, $block ) {
-		if ( isset( $block['attrs']['lang'] ) && ! empty( $block['attrs']['lang'] ) ) {
-			$lang          = trim( esc_attr( $block['attrs']['lang'] ) );
-			$dir           = trim( isset( $block['attrs']['dir'] ) ? esc_attr( $block['attrs']['dir'] ) : 'ltr' );
+		$lang = isset( $block['attrs']['lang'] ) ? $this->sanitize_lang_code( $block['attrs']['lang'] ) : '';
+		if ( '' !== $lang ) {
+			// No esc_attr(): set_attribute() escapes, and escaping twice garbles the value.
+			$dir           = isset( $block['attrs']['dir'] ) && 'rtl' === $block['attrs']['dir'] ? 'rtl' : 'ltr';
 			$tag_processor = new \WP_HTML_Tag_Processor( $block_content );
-			// Depending on the block type, we will set the tag to be processed
-			switch ( $block['blockName'] ) {
-				case 'core/navigation-submenu':
-					$tag = 'li';
-					break;
-				case 'core/page-list':
-					$tag = 'ul';
-					break;
-				case 'core/group':
-					// We need to find out the correct tag for the group block
-					if ( isset( $block['attrs']['tagName'] ) && ! empty( trim( $block['attrs']['tagName'] ) ) ) {
-						$tag = $block['attrs']['tagName'];
-					} else {
-						// Default to div if no specific tag is found
-						$tag = 'div';
-					}
-					break;
-				default:
-					// If no specific tag is found, we default to a div
-					$tag = 'div';
-					break;
-
+			// The first tag is the block's wrapper for every supported block, whatever its name:
+			// <nav> for Navigation, <li> for Submenu, <ul> for Page List, or the tagName chosen
+			// on Group, Cover and Post Content.
+			if ( $tag_processor->next_tag() ) {
+				$tag_processor->set_attribute( 'lang', $lang );
+				$tag_processor->set_attribute( 'dir', $dir );
 			}
-			$tag_processor->next_tag( $tag );
-			$tag_processor->set_attribute( 'lang', $lang );
-			$tag_processor->set_attribute( 'dir', $dir );
 			return $tag_processor->get_updated_html();
 		}
 		return $block_content;
 	}
 
 	/**
+	 * The error shown under a language code field when the code is not valid.
+	 *
+	 * @since 3.3
+	 * @return string The message.
+	 */
+	private function get_lang_code_error_message() {
+		return __( 'This is not a valid language code. Use a code like “fr”, “pt” or “pt-PT”.', 'lang-attribute-blocks' );
+	}
+
+	/**
+	 * Register the shared language code script, and its error message style for the admin screens.
+	 *
+	 * @since 3.3
+	 * @return string The script handle.
+	 */
+	private function register_lang_code_assets() {
+		$handle = 'nakedcatplugins-lang-attribute-blocks-lang-code';
+		if ( ! wp_script_is( $handle, 'registered' ) ) {
+			wp_register_script(
+				$handle,
+				plugins_url( 'assets/js/lang-code.js', NAKEDCATPLUGINS_LANG_ATTRIBUTE_BLOCKS_FILE ),
+				array(),
+				filemtime( plugin_dir_path( NAKEDCATPLUGINS_LANG_ATTRIBUTE_BLOCKS_FILE ) . 'assets/js/lang-code.js' ),
+				true
+			);
+			wp_add_inline_style( 'wp-admin', '.nakedcatplugins-lang-code-error:not([hidden]) { display: block; color: #d63638; }' );
+		}
+		return $handle;
+	}
+
+	/**
 	 * Enqueues JavaScript and CSS assets for the WordPress block editor.
 	 *
-	 * This function loads the necessary scripts and styles for the Language Attribute Blocks
-	 * plugin to operate within the Gutenberg editor. It registers:
+	 * This function loads the scripts for the Language Attribute Blocks plugin in the
+	 * block editors, with their translations:
 	 *
-	 * 1. The main plugin JavaScript file with appropriate dependencies
-	 * 2. Translation support for the script
-	 * 3. The plugin's CSS styles
+	 * 1. build/index.js, the block panel and highlight, in every block editor
+	 * 2. build/document.js, the page/template panel, everywhere but the widgets editor and Customizer
 	 *
-	 * Each asset is versioned using the file's last modification time for cache busting.
+	 * Dependencies and versions come from the build/*.asset.php files generated by wp-scripts.
+	 * The CSS is loaded by enqueue_block_assets(), so it reaches the editor iframe.
 	 *
 	 * @since 1.2
 	 * @hook enqueue_block_editor_assets
 	 * @return void
 	 */
 	public function enqueue_block_editor_assets() {
-		// Enqueue the main JavaScript file for the block editor
+		// Block panel and highlight, in every block editor (widgets included)
+		$handle = 'nakedcatplugins-lang-attribute-blocks-script';
+		$asset  = $this->get_build_asset( 'index' );
 		wp_enqueue_script(
-			'nakedcatplugins-lang-attribute-blocks-script',
+			$handle,
 			plugins_url( 'build/index.js', NAKEDCATPLUGINS_LANG_ATTRIBUTE_BLOCKS_FILE ),
-			array( 'wp-blocks', 'wp-dom', 'wp-dom-ready', 'wp-edit-post', 'wp-editor', 'wp-element', 'wp-i18n', 'wp-block-editor', 'wp-plugins', 'wp-data', 'wp-core-data' ),
-			filemtime( plugin_dir_path( NAKEDCATPLUGINS_LANG_ATTRIBUTE_BLOCKS_FILE ) . 'build/index.js' ),
+			array_merge( $asset['dependencies'], array( $this->register_lang_code_assets() ) ),
+			$asset['version'],
 			true
 		);
 
 		// Localize script to pass the blocks array to JavaScript
 		wp_localize_script(
-			'nakedcatplugins-lang-attribute-blocks-script',
+			$handle,
 			'nakedCatPluginsLangAttributeBlocks',
 			array(
 				'supportedBlocks'   => $this->blocks,
-				'siteLanguage'      => get_bloginfo( 'language' ), // This will get the site language (e.g., 'en-US'),
 				'currentTheme'      => get_stylesheet(),
 				'editablePostTypes' => $this->get_page_lang_meta_post_types(),
 				'highlightEnabled'  => get_option( 'nakedcatplugins_lang_attr_highlight_blocks', false ),
 				'placeholderText'   => sprintf(
 					/* translators: %s: The website's default language code */
 					__( '%s (default website language)', 'lang-attribute-blocks' ),
-					get_bloginfo( 'language' )
+					$this->get_website_language()
 				),
 			)
 		);
 
 		// Set script translations
-		wp_set_script_translations( 'lang-attribute-blocks-script', 'lang-attribute-blocks' );
+		wp_set_script_translations( $handle, 'lang-attribute-blocks' );
+
+		// Page/template panel, only in the post and site editors: it needs wp-editor, which core
+		// flags as an error next to the widgets editor (wp_check_widget_editor_deps()).
+		$screen = get_current_screen();
+		if ( did_action( 'customize_controls_init' ) || ( $screen && 'widgets' === $screen->id ) ) {
+			return;
+		}
+		$document_handle = 'nakedcatplugins-lang-attribute-blocks-document';
+		$document_asset  = $this->get_build_asset( 'document' );
+		wp_enqueue_script(
+			$document_handle,
+			plugins_url( 'build/document.js', NAKEDCATPLUGINS_LANG_ATTRIBUTE_BLOCKS_FILE ),
+			// Depends on the block script for the nakedCatPluginsLangAttributeBlocks data
+			array_merge( $document_asset['dependencies'], array( $handle ) ),
+			$document_asset['version'],
+			true
+		);
+		wp_set_script_translations( $document_handle, 'lang-attribute-blocks' );
+	}
+
+	/**
+	 * Read a build/*.asset.php file, generated by wp-scripts with the script's dependencies and version.
+	 *
+	 * @since 3.3
+	 * @param string $name Entry name, e.g. 'index'.
+	 * @return array{dependencies:string[],version:string|false} Dependencies and version.
+	 */
+	private function get_build_asset( string $name ) {
+		$file  = plugin_dir_path( NAKEDCATPLUGINS_LANG_ATTRIBUTE_BLOCKS_FILE ) . 'build/' . $name . '.asset.php';
+		$asset = file_exists( $file ) ? require $file : array();
+		return array(
+			'dependencies' => isset( $asset['dependencies'] ) && is_array( $asset['dependencies'] ) ? $asset['dependencies'] : array(),
+			'version'      => isset( $asset['version'] ) ? (string) $asset['version'] : false,
+		);
 	}
 
 	/**
@@ -570,6 +722,17 @@ final class Lang_Attribute_Blocks {
 				);
 				// Add custom color override if specified
 				$this->maybe_add_custom_highlight_color();
+				// Outline the whole page when it has its own (or its template's) language. Done here rather
+				// than with a class on <html>, which would clash with the class many themes print there.
+				if ( is_singular() ) {
+					$page_lang_and_dir = $this->get_page_lang_and_dir( get_queried_object_id() );
+					if ( ! empty( $page_lang_and_dir['lang'] ) ) {
+						wp_add_inline_style(
+							'nakedcatplugins-lang-attribute-blocks-style',
+							'html { outline: 3px dashed var(--nakedcatplugins-lang-attr-highlight-color) !important; outline-offset: -3px; }'
+						);
+					}
+				}
 			}
 		}
 	}
@@ -578,6 +741,7 @@ final class Lang_Attribute_Blocks {
 	 * Add custom highlight color override if specified via filter.
 	 *
 	 * @since 2.0
+	 * @return void
 	 */
 	private function maybe_add_custom_highlight_color() {
 		/**
@@ -683,6 +847,9 @@ final class Lang_Attribute_Blocks {
 			return;
 		}
 
+		// Checks the language code as it is typed. add_meta_boxes runs before the admin header, so the style still prints.
+		wp_enqueue_script( $this->register_lang_code_assets() );
+
 		foreach ( get_post_types( array( 'public' => true ), 'names' ) as $post_type ) {
 			add_meta_box(
 				'nakedcatplugins_page_language',
@@ -713,14 +880,15 @@ final class Lang_Attribute_Blocks {
 		$placeholder = sprintf(
 			/* translators: %s: The website's default language code */
 			__( '%s (default website language)', 'lang-attribute-blocks' ),
-			get_bloginfo( 'language' )
+			$this->get_website_language()
 		);
 		?>
 		<p>
 			<label for="nakedcatplugins_page_lang">
 				<?php esc_html_e( 'Language Code', 'lang-attribute-blocks' ); ?>
 			</label>
-			<input type="text" id="nakedcatplugins_page_lang" name="nakedcatplugins_page_lang" value="<?php echo esc_attr( $lang ); ?>" placeholder="<?php echo esc_attr( $placeholder ); ?>" class="widefat"/>
+			<input type="text" id="nakedcatplugins_page_lang" name="nakedcatplugins_page_lang" value="<?php echo esc_attr( $lang ); ?>" placeholder="<?php echo esc_attr( $placeholder ); ?>" class="widefat nakedcatplugins-lang-code-input"/>
+			<span class="nakedcatplugins-lang-code-error" hidden><?php echo esc_html( $this->get_lang_code_error_message() ); ?></span>
 			<span class="description">
 				<?php esc_html_e( "Valid language code for this page/post, like “fr” or “pt-PT”, if different from the website's main language (shown as a placeholder) - This overrides the HTML language attribute", 'lang-attribute-blocks' ); ?>
 			</span>
@@ -803,6 +971,301 @@ final class Lang_Attribute_Blocks {
 	}
 
 	/**
+	 * Get post types whose list tables get the Language column and Quick Edit / Bulk Edit fields.
+	 *
+	 * Attachments are left out: the media list table has no Quick Edit or Bulk Edit.
+	 *
+	 * @since 3.3
+	 * @return array Post type names.
+	 */
+	private function get_list_table_post_types() {
+		$post_types = get_post_types(
+			array(
+				'public'  => true,
+				'show_ui' => true,
+			)
+		);
+		unset( $post_types['attachment'] );
+		return array_values( $post_types );
+	}
+
+	/**
+	 * Register the list table column and Quick Edit / Bulk Edit hooks.
+	 *
+	 * Runs on admin_init (not current_screen) so the column is also present when
+	 * a row is re-rendered by the Quick Edit AJAX request.
+	 *
+	 * @since 3.3
+	 * @hook admin_init
+	 * @return void
+	 */
+	public function add_list_table_hooks() {
+		foreach ( $this->get_list_table_post_types() as $post_type ) {
+			add_filter( 'manage_' . $post_type . '_posts_columns', array( $this, 'add_list_table_column' ) );
+			add_action( 'manage_' . $post_type . '_posts_custom_column', array( $this, 'render_list_table_column' ), 10, 2 );
+		}
+		add_action( 'quick_edit_custom_box', array( $this, 'render_quick_edit_fields' ), 10, 2 );
+		add_action( 'bulk_edit_custom_box', array( $this, 'render_bulk_edit_fields' ), 10, 2 );
+	}
+
+	/**
+	 * Add the Language column to the posts list table, before the Date column.
+	 *
+	 * @since 3.3
+	 * @param array $columns List table columns.
+	 * @return array Modified list table columns.
+	 */
+	public function add_list_table_column( $columns ) {
+		$column   = array( self::LIST_TABLE_COLUMN => __( 'Language', 'lang-attribute-blocks' ) );
+		$position = array_search( 'date', array_keys( $columns ), true );
+		if ( false === $position ) {
+			return array_merge( $columns, $column );
+		}
+		return array_slice( $columns, 0, $position, true ) + $column + array_slice( $columns, $position, null, true );
+	}
+
+	/**
+	 * Render the Language column cell.
+	 *
+	 * Also prints the raw values in a hidden element, read by the list table
+	 * script to pre-fill the Quick Edit fields.
+	 *
+	 * @since 3.3
+	 * @param string $column_name The column being rendered.
+	 * @param int    $post_id     The post ID.
+	 * @return void
+	 */
+	public function render_list_table_column( $column_name, $post_id ) {
+		if ( self::LIST_TABLE_COLUMN !== $column_name ) {
+			return;
+		}
+		$lang = trim( get_post_meta( $post_id, '_nakedcatplugins_page_lang', true ) );
+		$dir  = 'rtl' === trim( get_post_meta( $post_id, '_nakedcatplugins_page_dir', true ) ) ? 'rtl' : 'ltr';
+		printf(
+			'<span class="nakedcatplugins-lang-data" hidden data-lang="%s" data-dir="%s"></span>',
+			esc_attr( $lang ),
+			esc_attr( $dir )
+		);
+		if ( empty( $lang ) ) {
+			return;
+		}
+		echo esc_html( $lang );
+		if ( 'rtl' === $dir ) {
+			echo '<br/><span class="description">' . esc_html__( 'Right to left', 'lang-attribute-blocks' ) . '</span>';
+		}
+	}
+
+	/**
+	 * Render the Quick Edit fields.
+	 *
+	 * @since 3.3
+	 * @hook quick_edit_custom_box
+	 * @param string $column_name The column the fields are attached to.
+	 * @param string $post_type   The post type being listed.
+	 * @return void
+	 */
+	public function render_quick_edit_fields( $column_name, $post_type ) {
+		if ( self::LIST_TABLE_COLUMN !== $column_name || ! in_array( $post_type, $this->get_list_table_post_types(), true ) ) {
+			return;
+		}
+		$placeholder = sprintf(
+			/* translators: %s: The website's default language code */
+			__( '%s (default website language)', 'lang-attribute-blocks' ),
+			$this->get_website_language()
+		);
+		?>
+		<fieldset class="inline-edit-col-right nakedcatplugins-lang-quick-edit">
+			<div class="inline-edit-col">
+				<?php wp_nonce_field( 'nakedcatplugins_page_language_quick_edit', 'nakedcatplugins_page_language_quick_edit_nonce', false ); ?>
+				<label>
+					<span class="title"><?php esc_html_e( 'Language', 'lang-attribute-blocks' ); ?></span>
+					<span class="input-text-wrap">
+						<input type="text" name="nakedcatplugins_quick_edit_lang" value="" placeholder="<?php echo esc_attr( $placeholder ); ?>" size="<?php echo absint( mb_strlen( $placeholder ) + 2 ); ?>" class="nakedcatplugins-lang-code-input"/>
+						<span class="nakedcatplugins-lang-code-error" hidden><?php echo esc_html( $this->get_lang_code_error_message() ); ?></span>
+					</span>
+				</label>
+				<label>
+					<span class="title"><?php esc_html_e( 'Direction', 'lang-attribute-blocks' ); ?></span>
+					<select name="nakedcatplugins_quick_edit_dir">
+						<option value="ltr"><?php esc_html_e( 'Left to right', 'lang-attribute-blocks' ); ?></option>
+						<option value="rtl"><?php esc_html_e( 'Right to left', 'lang-attribute-blocks' ); ?></option>
+					</select>
+				</label>
+			</div>
+		</fieldset>
+		<?php
+	}
+
+	/**
+	 * Render the Bulk Edit fields.
+	 *
+	 * An empty language and "No Change" direction leave the selected items untouched.
+	 * The direction can be changed on its own, but only on items that have a language.
+	 *
+	 * @since 3.3
+	 * @hook bulk_edit_custom_box
+	 * @param string $column_name The column the fields are attached to.
+	 * @param string $post_type   The post type being listed.
+	 * @return void
+	 */
+	public function render_bulk_edit_fields( $column_name, $post_type ) {
+		if ( self::LIST_TABLE_COLUMN !== $column_name || ! in_array( $post_type, $this->get_list_table_post_types(), true ) ) {
+			return;
+		}
+		// WordPress core string, matches the other Bulk Edit fields.
+		// phpcs:ignore WordPress.WP.I18n.TextDomainMismatch
+		$no_change = wp_specialchars_decode( __( '&mdash; No Change &mdash;', 'default' ) );
+		?>
+		<fieldset class="inline-edit-col-right nakedcatplugins-lang-bulk-edit">
+			<div class="inline-edit-col">
+				<?php wp_nonce_field( 'nakedcatplugins_page_language_bulk_edit', 'nakedcatplugins_page_language_bulk_edit_nonce', false ); ?>
+				<label>
+					<span class="title"><?php esc_html_e( 'Language', 'lang-attribute-blocks' ); ?></span>
+					<span class="input-text-wrap">
+						<input type="text" name="nakedcatplugins_bulk_edit_lang" value="" placeholder="<?php echo esc_attr( $no_change ); ?>" size="<?php echo absint( mb_strlen( $no_change ) + 2 ); ?>" class="nakedcatplugins-lang-code-input"/>
+						<span class="nakedcatplugins-lang-code-error" hidden><?php echo esc_html( $this->get_lang_code_error_message() ); ?></span>
+					</span>
+				</label>
+				<p class="description nakedcatplugins-lang-bulk-edit-note">
+					<?php
+					printf(
+						/* translators: %s: The website's default language code */
+						esc_html__( 'Leave empty to keep each item’s current language. Items without a language use their template’s or the website’s default (%s).', 'lang-attribute-blocks' ),
+						esc_html( $this->get_website_language() )
+					);
+					?>
+				</p>
+				<label>
+					<span class="title"><?php esc_html_e( 'Direction', 'lang-attribute-blocks' ); ?></span>
+					<select name="nakedcatplugins_bulk_edit_dir">
+						<option value=""><?php echo esc_html( $no_change ); ?></option>
+						<option value="ltr"><?php esc_html_e( 'Left to right', 'lang-attribute-blocks' ); ?></option>
+						<option value="rtl"><?php esc_html_e( 'Right to left', 'lang-attribute-blocks' ); ?></option>
+					</select>
+				</label>
+				<label class="alignleft">
+					<input type="checkbox" name="nakedcatplugins_bulk_edit_remove" value="1"/>
+					<span class="checkbox-title">
+						<?php
+						printf(
+							/* translators: %s: The website's default language code */
+							esc_html__( 'Remove the language and direction, and use the template or website default (%s)', 'lang-attribute-blocks' ),
+							esc_html( $this->get_website_language() )
+						);
+						?>
+					</span>
+				</label>
+			</div>
+		</fieldset>
+		<?php
+	}
+
+	/**
+	 * Save the Quick Edit and Bulk Edit values.
+	 *
+	 * Each form has its own nonce, so this only acts when one of them was submitted
+	 * and never touches the meta on any other kind of save.
+	 *
+	 * @since 3.3
+	 * @hook save_post
+	 * @param int      $post_id The post ID being saved.
+	 * @param \WP_Post $post    The post object being saved.
+	 * @return void
+	 */
+	public function save_quick_and_bulk_edit( int $post_id, \WP_Post $post ) {
+		// Bulk Edit submits the list table form with GET, Quick Edit posts over AJAX.
+		$is_quick_edit = isset( $_POST['nakedcatplugins_page_language_quick_edit_nonce'] )
+			&& wp_verify_nonce( sanitize_key( $_POST['nakedcatplugins_page_language_quick_edit_nonce'] ), 'nakedcatplugins_page_language_quick_edit' );
+		$is_bulk_edit  = isset( $_REQUEST['nakedcatplugins_page_language_bulk_edit_nonce'] )
+			&& wp_verify_nonce( sanitize_key( $_REQUEST['nakedcatplugins_page_language_bulk_edit_nonce'] ), 'nakedcatplugins_page_language_bulk_edit' );
+		if ( ! $is_quick_edit && ! $is_bulk_edit ) {
+			return;
+		}
+		if ( wp_is_post_revision( $post_id ) || ! in_array( $post->post_type, $this->get_list_table_post_types(), true ) ) {
+			return;
+		}
+		$post_type_object = get_post_type_object( $post->post_type );
+		if ( ! current_user_can( $post_type_object->cap->edit_post, $post_id ) ) {
+			return;
+		}
+
+		if ( $is_quick_edit ) {
+			$lang = isset( $_POST['nakedcatplugins_quick_edit_lang'] ) ? trim( sanitize_text_field( wp_unslash( $_POST['nakedcatplugins_quick_edit_lang'] ) ) ) : '';
+			$dir  = isset( $_POST['nakedcatplugins_quick_edit_dir'] ) ? sanitize_text_field( wp_unslash( $_POST['nakedcatplugins_quick_edit_dir'] ) ) : 'ltr';
+			$this->save_page_lang_meta( $post_id, $lang, $dir );
+			return;
+		}
+
+		if ( ! empty( $_REQUEST['nakedcatplugins_bulk_edit_remove'] ) ) {
+			$this->save_page_lang_meta( $post_id, '', '' );
+			return;
+		}
+		$lang = isset( $_REQUEST['nakedcatplugins_bulk_edit_lang'] ) ? trim( sanitize_text_field( wp_unslash( $_REQUEST['nakedcatplugins_bulk_edit_lang'] ) ) ) : '';
+		$dir  = isset( $_REQUEST['nakedcatplugins_bulk_edit_dir'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['nakedcatplugins_bulk_edit_dir'] ) ) : '';
+		if ( '' === $lang && '' === $dir ) {
+			return;
+		}
+		// Keep whatever was not changed.
+		if ( '' === $lang ) {
+			$lang = trim( get_post_meta( $post_id, '_nakedcatplugins_page_lang', true ) );
+			if ( '' === $lang ) {
+				return; // A direction without a language is never stored.
+			}
+		}
+		if ( '' === $dir ) {
+			$dir = trim( get_post_meta( $post_id, '_nakedcatplugins_page_dir', true ) );
+		}
+		$this->save_page_lang_meta( $post_id, $lang, $dir );
+	}
+
+	/**
+	 * Save or delete the page language meta.
+	 *
+	 * An empty language deletes both fields, since a direction without a language is never stored.
+	 *
+	 * @since 3.3
+	 * @param int    $post_id The post ID.
+	 * @param string $lang    Sanitized language code, or empty to delete.
+	 * @param string $dir     'ltr' or 'rtl', anything else is saved as 'ltr'.
+	 * @return void
+	 */
+	private function save_page_lang_meta( int $post_id, string $lang, string $dir ) {
+		if ( '' === $lang ) {
+			delete_post_meta( $post_id, '_nakedcatplugins_page_lang' );
+			delete_post_meta( $post_id, '_nakedcatplugins_page_dir' );
+			return;
+		}
+		update_post_meta( $post_id, '_nakedcatplugins_page_lang', $lang );
+		update_post_meta( $post_id, '_nakedcatplugins_page_dir', 'rtl' === $dir ? 'rtl' : 'ltr' );
+	}
+
+	/**
+	 * Enqueue the script that pre-fills Quick Edit and the column styles on the posts list tables.
+	 *
+	 * @since 3.3
+	 * @hook admin_enqueue_scripts
+	 * @param string $hook_suffix The current admin page.
+	 * @return void
+	 */
+	public function enqueue_list_table_assets( $hook_suffix ) {
+		if ( 'edit.php' !== $hook_suffix ) {
+			return;
+		}
+		$screen = get_current_screen();
+		if ( ! $screen || ! in_array( $screen->post_type, $this->get_list_table_post_types(), true ) ) {
+			return;
+		}
+		wp_enqueue_script(
+			'nakedcatplugins-lang-attribute-blocks-list-table',
+			plugins_url( 'assets/js/list-table.js', NAKEDCATPLUGINS_LANG_ATTRIBUTE_BLOCKS_FILE ),
+			array( 'jquery', 'inline-edit-post', $this->register_lang_code_assets() ),
+			filemtime( plugin_dir_path( NAKEDCATPLUGINS_LANG_ATTRIBUTE_BLOCKS_FILE ) . 'assets/js/list-table.js' ),
+			true
+		);
+		wp_add_inline_style( 'wp-admin', '.fixed .column-' . self::LIST_TABLE_COLUMN . ' { width: 10%; } .inline-edit-row .nakedcatplugins-lang-quick-edit input[type="text"], .inline-edit-row .nakedcatplugins-lang-bulk-edit input[type="text"] { width: auto; max-width: 100%; } .inline-edit-row .nakedcatplugins-lang-bulk-edit-note { margin: 0 0 .5em 6em; }' );
+	}
+
+	/**
 	 * Add settings link to the plugin action links.
 	 *
 	 * This function adds a "Settings" link to the plugin's row on the Plugins page
@@ -816,7 +1279,7 @@ final class Lang_Attribute_Blocks {
 	public function add_plugin_action_links( $links ) {
 		$settings_link = sprintf(
 			'<a href="%s">%s</a>',
-			admin_url( 'options-writing.php' ),
+			esc_url( admin_url( 'options-writing.php' ) ),
 			esc_html__( 'Settings', 'lang-attribute-blocks' )
 		);
 		array_unshift( $links, $settings_link );
