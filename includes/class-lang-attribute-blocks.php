@@ -100,6 +100,9 @@ final class Lang_Attribute_Blocks {
 	private function __construct() {
 		// Hooks
 		$this->init_hooks();
+		// Experimental, off unless the nakedcatplugins_lang_attribute_blocks_switch_locale filter turns it on
+		require_once __DIR__ . '/class-lang-attribute-blocks-locale.php';
+		Lang_Attribute_Blocks_Locale::get_instance( $this );
 	}
 
 	/**
@@ -155,6 +158,14 @@ final class Lang_Attribute_Blocks {
 		add_action( 'init', array( $this, 'register_page_lang_meta' ) );
 		// Apply page-level language attribute to the <html> element
 		add_filter( 'language_attributes', array( $this, 'apply_page_lang_attribute' ) );
+		// Yoast SEO: declare the page's own language in its schema and Open Graph locale
+		add_filter( 'wpseo_schema_graph', array( $this, 'apply_page_lang_to_yoast_schema' ) );
+		add_filter( 'wpseo_og_locale', array( $this, 'apply_page_lang_to_yoast_og_locale' ) );
+		// Posts listed outside their own page (blog, archives, search): their language around the title and excerpt
+		add_filter( 'the_title', array( $this, 'apply_post_lang_to_listed_title' ), 20, 2 );
+		add_filter( 'the_excerpt', array( $this, 'apply_post_lang_to_listed_excerpt' ), 20 );
+		add_filter( 'render_block_core/post-title', array( $this, 'apply_post_lang_to_listed_block' ), 10, 3 );
+		add_filter( 'render_block_core/post-excerpt', array( $this, 'apply_post_lang_to_listed_block' ), 10, 3 );
 		// Enqueues JavaScript and CSS assets for the WordPress block editor
 		add_action( 'enqueue_block_editor_assets', array( $this, 'enqueue_block_editor_assets' ) );
 		// Enqueue block styles in editor iframe context.
@@ -236,10 +247,12 @@ final class Lang_Attribute_Blocks {
 	 * pt_PT website edited by a user with en_US set on their profile it returns "en-US".
 	 * This mirrors its logic using the website's locale instead.
 	 *
+	 * Public since 3.4, so the locale switch can read it before switching.
+	 *
 	 * @since 3.3
 	 * @return string Language tag, e.g. 'pt-PT'.
 	 */
-	private function get_website_language() {
+	public function get_website_language() {
 		// Switching locale reloads the loaded text domains, so only do it once per request.
 		if ( null !== $this->website_language ) {
 			return $this->website_language;
@@ -338,6 +351,225 @@ final class Lang_Attribute_Blocks {
 			}
 		}
 		return implode( '-', $subtags );
+	}
+
+	/**
+	 * The language set for the current singular page/post, or its template.
+	 *
+	 * @since 3.4
+	 * @return string Language code, empty when none is set or the request is not singular.
+	 */
+	private function get_current_page_lang() {
+		if ( ! is_singular() ) {
+			return '';
+		}
+		return $this->get_page_lang_and_dir( get_queried_object_id() )['lang'];
+	}
+
+	/**
+	 * Set the page's own language on the page-level pieces of Yoast SEO's schema.
+	 *
+	 * Yoast declares every piece in the website's language. The pieces that describe the
+	 * page itself (the web page, the article, its images) get the page's language instead.
+	 * The WebSite and Organization pieces describe the whole website and keep its language.
+	 *
+	 * @since 3.4
+	 * @hook wpseo_schema_graph
+	 * @param mixed $graph The schema graph pieces (an array, unless another filter broke it).
+	 * @return mixed The schema graph pieces.
+	 */
+	public function apply_page_lang_to_yoast_schema( $graph ) {
+		$page_lang = $this->get_current_page_lang();
+		if ( empty( $page_lang ) || ! is_array( $graph ) ) {
+			return $graph;
+		}
+		foreach ( $graph as $key => $piece ) {
+			if ( ! is_array( $piece ) || ! isset( $piece['inLanguage'] ) ) {
+				continue;
+			}
+			$types = isset( $piece['@type'] ) ? (array) $piece['@type'] : array();
+			if ( array_intersect( $types, array( 'WebSite', 'Organization' ) ) ) {
+				continue;
+			}
+			$graph[ $key ]['inLanguage'] = $page_lang;
+		}
+		return $graph;
+	}
+
+	/**
+	 * Set Yoast SEO's Open Graph locale from the page's own language.
+	 *
+	 * Open Graph locales are a language and a region (pt_PT), so a language set without a
+	 * region (pt) leaves Yoast's locale unchanged rather than guessing the region.
+	 *
+	 * @since 3.4
+	 * @hook wpseo_og_locale
+	 * @param string $locale The Open Graph locale, e.g. 'en_US'.
+	 * @return string The Open Graph locale.
+	 */
+	public function apply_page_lang_to_yoast_og_locale( $locale ) {
+		$subtags = explode( '-', $this->get_current_page_lang() );
+		if ( count( $subtags ) < 2 || ! preg_match( '/^[a-z]{2,3}$/i', $subtags[0] ) || ! preg_match( '/^[a-z]{2}$/i', $subtags[1] ) ) {
+			return $locale;
+		}
+		return strtolower( $subtags[0] ) . '_' . strtoupper( $subtags[1] );
+	}
+
+	/**
+	 * The language of the document being shown: the singular page's own, or the website's.
+	 *
+	 * @since 3.4
+	 * @return string Language code.
+	 */
+	private function get_document_lang() {
+		$page_lang = $this->get_current_page_lang();
+		return '' !== $page_lang ? $page_lang : get_bloginfo( 'language' );
+	}
+
+	/**
+	 * Language and direction of a post shown in a list, when they differ from the document's.
+	 *
+	 * Only on frontend views, so the admin, the REST API, feeds and the browser tab title
+	 * (which is built outside the loop) never get markup in a plain text value.
+	 *
+	 * @since 3.4
+	 * @param int $post_id The listed post's ID.
+	 * @return array{lang:string,dir:string}|null Null when nothing should be added.
+	 */
+	private function get_listed_post_lang_and_dir( $post_id ) {
+		if ( is_admin() || is_feed() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || wp_doing_ajax() ) {
+			return null;
+		}
+		$post_id = (int) $post_id;
+		if ( ! $post_id ) {
+			return null;
+		}
+		$lang_and_dir = $this->get_page_lang_and_dir( $post_id );
+		if ( '' === $lang_and_dir['lang'] || 0 === strcasecmp( $lang_and_dir['lang'], $this->get_document_lang() ) ) {
+			return null;
+		}
+		/**
+		 * Filters whether to mark the language of a post listed outside its own page.
+		 *
+		 * @since 3.4
+		 * @param bool $mark    Whether to add the lang attribute. Default true.
+		 * @param int  $post_id The listed post's ID.
+		 */
+		if ( ! apply_filters( 'nakedcatplugins_lang_attribute_blocks_mark_listed_post', true, $post_id ) ) {
+			return null;
+		}
+		return $lang_and_dir;
+	}
+
+	/**
+	 * Attributes string for a wrapper element, e.g. ` lang="pt-PT"` plus ` dir="rtl"` when RTL.
+	 *
+	 * @since 3.4
+	 * @param array{lang:string,dir:string} $lang_and_dir Language and direction.
+	 * @return string
+	 */
+	private function wrapper_attributes( array $lang_and_dir ) {
+		$attributes = ' lang="' . esc_attr( $lang_and_dir['lang'] ) . '"';
+		if ( 'rtl' === $lang_and_dir['dir'] || is_rtl() ) {
+			$attributes .= ' dir="' . esc_attr( $lang_and_dir['dir'] ) . '"';
+		}
+		return $attributes;
+	}
+
+	/**
+	 * Whether a post is the one the main query's loop is on.
+	 *
+	 * Only that post's title and excerpt are wrapped: in_the_loop() alone is also true for
+	 * lists a theme or plugin builds inside the main loop (related posts on a product page),
+	 * which often print titles with esc_html( get_the_title() ) and would show the markup.
+	 *
+	 * @since 3.4
+	 * @param int $post_id The post ID.
+	 * @return bool
+	 */
+	private function is_main_loop_post( int $post_id ): bool {
+		global $wp_query;
+		return $post_id > 0 && in_the_loop() && $wp_query instanceof \WP_Query && isset( $wp_query->post->ID ) && (int) $wp_query->post->ID === $post_id;
+	}
+
+	/**
+	 * Wrap the title of a post listed in a classic theme's loop in its own language.
+	 *
+	 * @since 3.4
+	 * @hook the_title
+	 * @param string $title   The post title.
+	 * @param int    $post_id The post ID.
+	 * @return string
+	 */
+	public function apply_post_lang_to_listed_title( $title, $post_id = 0 ) {
+		if ( '' === trim( (string) $title ) || ! $this->is_main_loop_post( (int) $post_id ) ) {
+			return $title;
+		}
+		$lang_and_dir = $this->get_listed_post_lang_and_dir( $post_id );
+		if ( ! $lang_and_dir ) {
+			return $title;
+		}
+		return '<span' . $this->wrapper_attributes( $lang_and_dir ) . '>' . $title . '</span>';
+	}
+
+	/**
+	 * Wrap the excerpt of a post listed in a classic theme's loop in its own language.
+	 *
+	 * @since 3.4
+	 * @hook the_excerpt
+	 * @param string $excerpt The excerpt HTML.
+	 * @return string
+	 */
+	public function apply_post_lang_to_listed_excerpt( $excerpt ) {
+		if ( '' === trim( (string) $excerpt ) || ! $this->is_main_loop_post( (int) get_the_ID() ) ) {
+			return $excerpt;
+		}
+		$lang_and_dir = $this->get_listed_post_lang_and_dir( get_the_ID() );
+		if ( ! $lang_and_dir ) {
+			return $excerpt;
+		}
+		return '<div' . $this->wrapper_attributes( $lang_and_dir ) . '>' . $excerpt . '</div>';
+	}
+
+	/**
+	 * Add the post's language to Post Title and Post Excerpt blocks in a block theme's Query Loop.
+	 *
+	 * @since 3.4
+	 * @hook render_block_core/post-title, render_block_core/post-excerpt
+	 * @param string         $block_content The block HTML.
+	 * @param array          $block         The block.
+	 * @param \WP_Block|null $instance      The block instance, with the post ID in its context.
+	 * @return string
+	 */
+	public function apply_post_lang_to_listed_block( $block_content, $block, $instance = null ) {
+		if ( '' === trim( (string) $block_content ) || ! $instance instanceof \WP_Block || empty( $instance->context['postId'] ) ) {
+			return $block_content;
+		}
+		$lang_and_dir = $this->get_listed_post_lang_and_dir( $instance->context['postId'] );
+		if ( ! $lang_and_dir ) {
+			return $block_content;
+		}
+		$tag_processor = new \WP_HTML_Tag_Processor( $block_content );
+		if ( $tag_processor->next_tag() ) {
+			// No esc_attr(): set_attribute() escapes, and escaping twice garbles the value.
+			$tag_processor->set_attribute( 'lang', $lang_and_dir['lang'] );
+			if ( 'rtl' === $lang_and_dir['dir'] || is_rtl() ) {
+				$tag_processor->set_attribute( 'dir', $lang_and_dir['dir'] );
+			}
+			return $tag_processor->get_updated_html();
+		}
+		return $block_content;
+	}
+
+	/**
+	 * Get the language that applies to a singular page/post: its own, else its template's.
+	 *
+	 * @since 3.4
+	 * @param int $post_id The singular post ID.
+	 * @return string Language code, or empty if none applies.
+	 */
+	public function get_post_lang( int $post_id ): string {
+		return $this->get_page_lang_and_dir( $post_id )['lang'];
 	}
 
 	/**
