@@ -2,9 +2,9 @@
 Contributors: nakedcatplugins, webdados
 Tags: language, accessibility, block editor, Gutenberg, classic editor
 Requires at least: 6.6
-Tested up to: 7.1
-Requires PHP: 7.2
-Stable tag: 3.4
+Tested up to: 7.2
+Requires PHP: 7.4
+Stable tag: 3.5
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -17,8 +17,10 @@ This plugin aims to ensure that any language change in a page’s content is ind
 This feature is available on the core block editor only at a text formatting level after code from [Jb Audras plugin “Lang Attribute for the Block Editor”](https://wordpress.org/plugins/lang-attribute/) was merged into core. The objective of this plugin is to provide the same functionality at a container block level (Group - including all its variants, Columns, Cover, and other specific block types) so that the language applies to all child elements, no matter the kind of content inside.
 
 The plugin also supports setting the language at the page or post level, both on the blocks and the classic editor. When an entire page is written in a different language than the website’s default, you can override the HTML `lang` and `dir` attributes for that specific page directly from the Document Settings sidebar, without needing to wrap everything in a container block.
-For even broader coverage, the plugin supports setting the language at the template level in the Site Editor (Appearance → Editor → Templates). A language set on a template is automatically applied to all pages and posts using that template, unless a specific language is set at the individual post or page level — in which case the post-level setting takes precedence.
-This plugin is heavily inspired by the Jb Audras plugin (including this readme file). The development started at WordCamp Europe 2025 Contributor Day, by Marco Almeida from [Naked Cat Plugins](https://profiles.wordpress.org/nakedcatplugins/) / [Webdados](https://profiles.wordpress.org/webdados/), and the help from [Ryan Welcher](https://profiles.wordpress.org/welcher/) on the code side and [Amber Hinds](https://profiles.wordpress.org/alh0319/) on the accessibility compliance side.
+
+For even broader coverage, the plugin supports setting the language at the template level in the Site Editor (Appearance → Editor → Templates). A language set on a template is automatically applied to all pages and posts using that template, unless a specific language is set at the individual post or page level, in which case the post-level setting takes precedence.
+
+This plugin is heavily inspired by the Jb Audras plugin (including this readme file). The development started at WordCamp Europe 2025 Contributor Day, by Marco Almeida from [Naked Cat Plugins](https://profiles.wordpress.org/nakedcatplugins/) / [Webdados](https://profiles.wordpress.org/webdados/), with help from [Ryan Welcher](https://profiles.wordpress.org/welcher/) on the code side and [Amber Hinds](https://profiles.wordpress.org/alh0319/) on the accessibility compliance side.
 
 For more context: this plugin helps you to make your website compliant with the Web Content Accessibility Guidelines (WCAG) success criteria:
 
@@ -53,11 +55,15 @@ Banner photo by [Hannah Wright](https://unsplash.com/@hannahwrightdesigner?utm_c
 
 == Features ==
 
-* Set the language and text direction at the **template level** in the Site Editor: a "Template Language" panel lets you define the default language for all pages and posts using that template, which is automatically applied unless overridden at the individual post or page level
-* Set the language and text direction for an **individual page or post**, both on the blocks and classic editor: a "Page Language" panel in the Document Settings sidebar overrides the HTML `lang` and `dir` attributes for that specific page, taking precedence over any template-level setting
-* See the language set on each page or post in a **Language column** on the Pages and Posts lists, and change it with **Quick Edit**, or for many items at once with **Bulk Edit**
+* Set the language and text direction at the **template level** in the Site Editor: a “Template Language” panel lets you define the default language for all pages and posts using that template, which is automatically applied unless overridden at the individual post or page level
+* Set the language and text direction for an **individual page or post**, both on the blocks and classic editor: a language panel in the Document Settings sidebar, named after what is being edited (“Page Language”, “Post Language”, “Product Language”), overrides the HTML `lang` and `dir` attributes for that specific page, taking precedence over any template-level setting
+* See the language set on each page or post in a **Language column** on the Pages, Posts and other content lists, and change it with **Quick Edit**, or for many items at once with **Bulk Edit**
 * Add `lang` and `dir` attributes to Group, Columns, Cover, and other specific WordPress Blocks, mentioned above
-* Show visual outline around blocks that have a language attribute set - For easy identification of blocks you have already set to a different language during your editing process, only for Administrators and Editors, and if enabled in Settings - Writing
+* See each block’s language next to its name in the **List View** (Document overview), as in “Group (pt-PT)”
+* Language codes are checked as you type: WordPress-style codes like pt_PT become pt-PT, and codes that are not valid show an error
+* Posts with their own language keep it when listed elsewhere: on the blog page, archives and search results, their title and excerpt are marked in their language
+* **Yoast SEO** compatibility: a page or post with its own language declares it in Yoast’s structured data and social sharing tags
+* Show a visual outline around blocks that have a language attribute set, for easy identification of the sections you have already set to a different language, only for Administrators and Editors, and if enabled in Settings → Writing. On the front end, a page with its own language is outlined as a whole, and elements in the page’s own language get a faint outline, so real language changes stand out
 * Experimental, off by default: show WordPress’, the theme’s and the plugins’ texts on pages and posts with their own language in that language too, and install that language automatically when it is missing (see the FAQ on how to turn it on)
 
 == Screenshots ==
@@ -70,18 +76,18 @@ Banner photo by [Hannah Wright](https://unsplash.com/@hannahwrightdesigner?utm_c
 
 == Installation ==
 
-1. Install the plugin and activate it.
-2. To set the language for all pages and posts using a given template: go to Appearance → Editor → Templates, open the desired template, and use the "Template Language" panel in the template settings sidebar.
-3. To set the language for an individual page or post (overriding any template-level setting): open the Document Settings sidebar (the panel icon at the top right of the editor) and use the "Page Language" panel.
-4. To set the language for a specific section within a page: insert a Group, Columns, Cover (or other specific) block, and use the "Block Language" sidebar panel to set the language for all the content inside that container.
+1. Install the plugin and activate it. Its settings open on Settings → Writing, where you can turn on the outline around blocks with a language.
+2. To set the language for all pages and posts using a given template: go to Appearance → Editor → Templates, open the desired template, and use the “Template Language” panel in the template settings sidebar.
+3. To set the language for an individual page or post (overriding any template-level setting): open the Document Settings sidebar (the panel icon at the top right of the editor) and use the “Page Language” panel (“Post Language” on posts, and so on).
+4. To set the language for a specific section within a page: insert a Group, Columns, Cover (or other specific) block, and open the “Block Language” panel in the block’s sidebar to set the language for all the content inside that container.
 
 == Frequently Asked Questions ==
 
 = When should I use the template-level, page-level, or block-level language setting? =
 
-Use the **Template Language** setting (in the Site Editor, under Appearance → Editor → Templates) when you have a group of pages or posts that all share the same language and use the same template — for example, a dedicated template for all your French-language posts. The language set on the template is automatically applied to every page or post using it, so you don't need to configure each one individually. It can always be overridden at the individual post or page level.
+Use the **Template Language** setting (in the Site Editor, under Appearance → Editor → Templates) when you have a group of pages or posts that all share the same language and use the same template, for example a dedicated template for all your French-language posts. The language set on the template is automatically applied to every page or post using it, so you don't need to configure each one individually. It can always be overridden at the individual post or page level.
 
-Use the **Page Language** setting (in the Document Settings sidebar) when a specific page or post is written in a different language, either overriding the template-level setting or setting it independently when no template language is defined. This overrides the `lang` attribute on the HTML element itself, which corresponds to WCAG 3.1.1 (Language of Page).
+Use the **Page Language** setting (“Post Language” on posts, and so on, in the Document Settings sidebar) when a specific page or post is written in a different language, either overriding the template-level setting or setting it independently when no template language is defined. This overrides the `lang` attribute on the HTML element itself, which corresponds to WCAG 3.1.1 (Language of Page).
 
 Use the **Block Language** setting (in the block’s sidebar panel) when only a specific section within a page is in a different language, while the rest of the page remains in the site’s default language. This corresponds to WCAG 3.1.2 (Language of Parts).
 
@@ -118,8 +124,10 @@ The idea is to keep it simple and help content and website editors set different
 Yes. Use the `nakedcatplugins_lang_attr_highlight_color` PHP filter and return the color you want.
 Here’s a [Gist example](https://gist.github.com/webdados/61197dd2e98f399ba2cfeefbac518851).
 
-If your are working on a WordCamp website, or you don’t want to mess around with PHP, you can also add custom CSS to change the color, overriding our `--nakedcatplugins-lang-attr-highlight-color` variable.
+If you are working on a WordCamp website, or you don’t want to mess around with PHP, you can also add custom CSS to change the color, overriding our `--nakedcatplugins-lang-attr-highlight-color` variable.
 Here’s a [Gist example](https://gist.github.com/webdados/7179f5be4e224ba84867cf77e9bc9174).
+
+The faint outline on elements in the page’s own language has its own color: use the `nakedcatplugins_lang_attr_highlight_same_color` filter or the `--nakedcatplugins-lang-attr-highlight-same-color` variable the same way. Set it to `transparent` to hide that outline.
 
 = How can I contribute to this plugin? =
 
@@ -130,6 +138,17 @@ Here’s a [Gist example](https://gist.github.com/webdados/7179f5be4e224ba84867c
 You can report security bugs through the Patchstack Vulnerability Disclosure Program. The Patchstack team helps validate, triage, and handle any security vulnerabilities. [Report a security vulnerability.]( https://patchstack.com/database/vdp/ce04f590-44d9-45f3-9411-9028e87d4725 )
 
 == Changelog ==
+
+= 3.5 - 2026-12-03 =
+* [NEW] Blocks with their own language show it next to their name in the List View (Document overview), as in “Group (pt-PT)”
+* [TWEAK] With block highlighting on, elements in the page’s own language get a faint outline on the front end, so real language changes stand out
+* [TWEAK] The language panel is named after what is being edited: “Post Language” on posts, “Product Language” on products, and so on
+* [TWEAK] The Block Language panel starts closed, like the Advanced panel
+* [TWEAK] After activating the plugin, its settings on Settings › Writing open
+* [TWEAK] Requires PHP 7.4 or newer, the same as WordPress itself
+* [FIX] With the experimental locale switch on, pages in English made the plugin offer, and install in the background, translations for another English variant, such as South African English, which no page needed
+* [DEV] New `nakedcatplugins_lang_attr_highlight_same_color` filter and `--nakedcatplugins-lang-attr-highlight-same-color` CSS variable for the faint highlight color
+* [DEV] Tested up to WordPress 7.2-RC3-65782
 
 = 3.4 - 2026-10-20 =
 * [NEW] Posts with their own language keep it when listed elsewhere: on the blog page, archives and search results, their title and excerpt are marked in their language, so screen readers and search engines read them correctly
